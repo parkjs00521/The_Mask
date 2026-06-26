@@ -5,8 +5,9 @@ public class Bullet : MonoBehaviour
 {
     [SerializeField] private float speed = 15f;          // 총알 속도
     [SerializeField] private float lifeTime = 3f;       // 비활성화될 때까지의 시간
-    [SerializeField] private int damage = 10;          // 데미지
+    private int damage;
 
+    private WeaponData currentWeaponData;
     private Coroutine deactivateCoroutine;
     private TrailRenderer trail;
 
@@ -21,9 +22,14 @@ public class Bullet : MonoBehaviour
         if (deactivateCoroutine != null) StopCoroutine(deactivateCoroutine);
         deactivateCoroutine = StartCoroutine(DeactivateAfterTime());
     }
-    public void SetDamage(int weaponDamage)
+    public void SetWeaponData(WeaponData weaponData)
     {
-        this.damage = weaponDamage;
+        if (weaponData == null) return;
+
+        this.currentWeaponData = weaponData;
+
+        // 무기 데이터에 선언되어 있는 스펙들을 총알 물리 엔진에 동기화합니다.
+        this.damage = weaponData.damage;
     }
     void FixedUpdate()
     {
@@ -71,6 +77,7 @@ public class Bullet : MonoBehaviour
     }
     private void ReturnToPool()
     {
+        currentWeaponData = null;
         if (BulletManager.Instance != null)
         {
             BulletManager.Instance.ReturnBullet(gameObject);

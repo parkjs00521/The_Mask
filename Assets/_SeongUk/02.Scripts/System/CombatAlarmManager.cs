@@ -105,12 +105,8 @@ public class CombatAlarmManager : MonoBehaviour
     /// </summary>
     public void RaiseAlarmImmediately(GameObject source, GameObject target)
     {
-        if (target != null)
-        {
-            currentAlarmSource = source;
-            currentAlarmTarget = target;
-            latestKnownPosition = target.transform.position;
-        }
+        if (target == null)
+            return;
 
         if (combatDelayCoroutine != null)
         {
@@ -118,10 +114,78 @@ public class CombatAlarmManager : MonoBehaviour
             combatDelayCoroutine = null;
         }
 
-        RaiseAlarm();
+        currentAlarmSource = source;
+        currentAlarmTarget = target;
+        latestKnownPosition = target.transform.position;
+
+        firstDetectedTime = Time.time;
+        lastDetectedReportTime = Time.time;
+
+        RaiseAlarmInternal();
+        // RaiseAlarm();
     }
 
-    private IEnumerator CombatDelayRoutine()
+    private void RaiseAlarmInternal()
+    {
+        isInBattle = true;
+        combatDelayCoroutine = null;
+
+        // 중요:
+        // 새 AlarmId를 발급해야 기존 Enemy들도 같은 알람이 아니라
+        // 새로운 LastKnownPosition 알람으로 다시 소비할 수 있습니다.
+        alarmId++;
+
+        CombatAlarmContext context = new CombatAlarmContext(
+            alarmId,
+            currentAlarmSource,
+            currentAlarmTarget,
+            latestKnownPosition,
+            Time.time
+        );
+
+        BroadcastAlarm(context);
+    }
+
+    private void BroadcastAlarm(CombatAlarmContext context)
+    {
+        // 기존 이벤트를 다른 시스템이 쓰고 있을 수 있으므로 유지합니다.
+        // 단, EnemyCombatAlarmReceiver가 이벤트도 구독하고 RuntimeManager로도 받으면
+        // 같은 AlarmId를 두 번 받을 수 있습니다.
+        // 기능상 문제는 작지만 로그가 중복될 수 있습니다.
+        OnAlarmRaised?.Invoke(context);
+
+        if (EnemyRuntimeManager.Instance != null)
+        {
+            int count = EnemyRuntimeManager.Instance.BroadcastCombatAlarm(context);
+
+            if (enableDebugLog)
+            {
+                Debug.Log(
+                    $"[CombatAlarmManager] Runtime alarm broadcast. " +
+                    $"alarmId={context.AlarmId}, " +
+                    $"target={context.Target?.name}, " +
+                    $"position={context.LastKnownPosition}, " +
+                    $"receiverCount={count}"
+                );
+            }
+
+            return;
+        }
+
+        // RuntimeManager가 없는 테스트 씬용 fallback
+        EnemyCombatAlarmReceiver[] receivers =
+            FindObjectsByType<EnemyCombatAlarmReceiver>(FindObjectsSortMode.None);
+
+        foreach (EnemyCombatAlarmReceiver receiver in receivers)
+        {
+            if (receiver == null)
+                continue;
+
+            receiver.ReceiveCombatAlarm(context);
+        }
+    }
+
+private IEnumerator CombatDelayRoutine()
     {
         while (true)
         {

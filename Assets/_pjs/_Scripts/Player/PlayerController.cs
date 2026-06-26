@@ -29,6 +29,13 @@ public class PlayerController : MonoBehaviour
     [Header("Animation Settings")]
     [SerializeField] private float animationSmoothTime = 0.1f;
 
+    [Header("루프형 사운드 에셋")]
+    [SerializeField] private AudioClip continuousFootstepSound;
+
+    // ★ [최신 Cinemachine 인풋 컴포넌트 슬롯 추가]
+    [Header("Cinemachine v3 인풋 제어")]
+    [SerializeField] private CinemachineInputAxisController inputAxisController;
+
     public float rotationSpeed = 10f;
     
     private Rigidbody rb;
@@ -44,10 +51,14 @@ public class PlayerController : MonoBehaviour
     private bool canMove = true;
     private bool isGrounded;
 
-    // ★ [PlayerAnimation 연동을 위한 필수 프로퍼티 및 전역 변수 추가]
+    // ★ [마우스 룩 제어용 플래그 내부 변수]
+    private bool isMouseLookActive = true;
+    public bool IsMouseLookActive => isMouseLookActive;
+
     private Vector3 currentAimTargetPoint;
     public Vector3 CurrentAimTargetPoint => currentAimTargetPoint;
     public bool IsArmedState => playerEquipment != null && playerEquipment.IsArmed;
+    public WeaponData CurrentWeapon => playerEquipment != null ? playerEquipment.CurrentWeapon : null;
 
     void Awake()
     {
@@ -78,10 +89,8 @@ public class PlayerController : MonoBehaviour
             HandleWeaponToggle(); 
             HandleMoveInput();
             
-            // ★ [핵심 추가] 상체 영점 보정을 위해 매 프레임 크로스헤어가 가리키는 3D 지점을 실시간 갱신합니다.
             UpdateAimTargetPoint();
 
-            // 무장 상태일 때만 사격/조준 가능
             if (playerEquipment.IsArmed)
             {
                 CheckFire();
@@ -92,10 +101,12 @@ public class PlayerController : MonoBehaviour
                 ForceReleaseAim();
             }
 
-            HandleJump();
+            HandleJump(); 
         }
         else
         {
+            // 움직일 수 없을 때(인벤토리 오픈 등)는 사격과 조준 풀기 예외처리 유도
+            if (isAiming) ForceReleaseAim();
             playerAnim.UpdateMoveAnimation(0f, 0f, false, animationSmoothTime);
         }
     }
@@ -108,7 +119,6 @@ public class PlayerController : MonoBehaviour
         HandleWeaponPitch();
     }
 
-    // ★ [핵심 추가] 카메라 레이가 부딪히는 월드 좌표를 실시간으로 연산하여 저장하는 함수
    private void UpdateAimTargetPoint()
     {
         if (mainCameraTransform == null) return;
@@ -118,29 +128,20 @@ public class PlayerController : MonoBehaviour
 
         if (Physics.Raycast(cameraRay, out RaycastHit hit, distance, ~excludeLayers))
         {
-            // ★ [역주행 방지 핵심 전처리]
-            // 플레이어 위치에서 레이캐스트가 맞은 지점(hit.point)을 바라보는 방향 벡터를 구합니다.
             Vector3 playerToHitDir = (hit.point - transform.position).normalized;
-
-            // 플레이어의 정면(transform.forward)과 타겟 방향을 내적(Dot)합니다.
-            // 값이 0보다 크면 앞쪽(90도 이내), 0보다 작으면 뒤쪽(등 뒤)을 의미합니다.
             float dotProduct = Vector3.Dot(transform.forward, playerToHitDir);
 
             if (dotProduct > 0.1f)
             {
-                // 정상 상태: 타겟이 플레이어 앞쪽에 있으므로 그대로 조준점으로 인정
                 currentAimTargetPoint = hit.point;
             }
             else
             {
-                // 이상 상태: 카메라가 벽을 뚫어 등 뒤의 벽을 맞춘 경우!
-                // 강제로 플레이어 정면을 향해 무기의 최대 사거리만큼 뻗은 가상의 정면 포인트를 조준점으로 지정합니다.
                 currentAimTargetPoint = transform.position + (transform.forward * distance);
             }
         }
         else
         {
-            // 아무것도 안 부딪혔을 때는 카메라 정면 멀리 지정
             currentAimTargetPoint = cameraRay.GetPoint(distance);
         }
     }
@@ -163,8 +164,28 @@ public class PlayerController : MonoBehaviour
 
     private void HandleMovement()
     {
+        if (!canMove)
+        {
+            if (rb != null)
+            {
+                rb.linearVelocity = new Vector3(0f, rb.linearVelocity.y, 0f);
+            }
+            playerAnim.UpdateMoveAnimation(0f, 0f, false, animationSmoothTime);
+
+            if (SoundManager.Instance != null && continuousFootstepSound != null)
+            {
+                SoundManager.Instance.ToggleLoopingSFX(continuousFootstepSound, false, transform, 0f);
+            }
+            return;
+        }
+
         float currentAimWalkSpeed = playerEquipment.CurrentWeapon != null ? playerEquipment.CurrentWeapon.aimWalkSpeed : 2.5f;
         currentMoveSpeed = isAiming ? currentAimWalkSpeed : (isRunning && verticalInput > 0 ? runSpeed : walkSpeed);
+
+        if (!IsArmedState)
+        {
+            currentMoveSpeed *= 1.3f;
+        }
 
         bool hasInput = Mathf.Abs(horizontalInput) > 0.01f || Mathf.Abs(verticalInput) > 0.01f;
         Vector3 moveDir = Vector3.zero;
@@ -184,11 +205,19 @@ public class PlayerController : MonoBehaviour
             playerAnim.UpdateMoveAnimation(horizontalInput, verticalInput, isRunning, animationSmoothTime);
         else
             playerAnim.UpdateMoveAnimation(0f, 0f, false, animationSmoothTime);
+            
+        if (SoundManager.Instance != null && continuousFootstepSound != null)
+        {
+            bool shouldPlaySound = hasInput && isGrounded && canMove;
+            float volumeMul = isRunning ? 0.7f : 0.4f;
+            SoundManager.Instance.ToggleLoopingSFX(continuousFootstepSound, shouldPlaySound, transform, volumeMul);
+        }
     }
 
     private void HandleRotate()
     {
-        if (mainCameraTransform == null) return;
+        // ★ 마우스 룩 기능이 잠겨있다면 물리 캐릭터 회전 연산도 패스합니다.
+        if (mainCameraTransform == null || !isMouseLookActive) return;
 
         Vector3 cameraForward = mainCameraTransform.forward;
         cameraForward.y = 0f;
@@ -202,7 +231,8 @@ public class PlayerController : MonoBehaviour
 
     private void HandleWeaponPitch()
     {
-        if (firePoint == null || mainCameraTransform == null) return;
+        // ★ 마우스 룩 기능이 꺼졌을 땐 총구 각도가 카메라에 끌려다니지 않게 정지시킵니다.
+        if (firePoint == null || mainCameraTransform == null || !isMouseLookActive) return;
 
         float cameraPitch = mainCameraTransform.eulerAngles.x;
         if (cameraPitch > 180f) cameraPitch -= 360f;
@@ -212,7 +242,8 @@ public class PlayerController : MonoBehaviour
  
     private void HandleAimInput()
     {
-        if (Cursor.lockState != CursorLockMode.Locked) return;
+        // ★ [방어 코드] 마우스 조준 활성화 상태가 아니거나 화면 잠금이 풀렸다면 조준 동작 차단
+        if (!isMouseLookActive || Cursor.lockState != CursorLockMode.Locked) return;
 
         if (Input.GetMouseButton(1))
         {
@@ -247,6 +278,11 @@ public class PlayerController : MonoBehaviour
     {
         if (Input.GetButtonDown("Jump") && isGrounded)
         {
+            if (BulletManager.Instance != null && BulletManager.Instance.IsReloading)
+            {
+                return; 
+            }
+
             rb.linearVelocity = new Vector3(rb.linearVelocity.x, jumpForce, rb.linearVelocity.z);
             playerAnim.PlayJump();
         }
@@ -254,6 +290,9 @@ public class PlayerController : MonoBehaviour
 
     private void CheckFire()
     {
+        // ★ [방어 코드] 인벤토리 등이 켜져서 마우스 입력이 잠겨있다면 사격 로직을 원천 봉쇄합니다.
+        if (!isMouseLookActive) return;
+
         WeaponData weapon = playerEquipment.CurrentWeapon;
         if (weapon == null) return; 
 
@@ -261,22 +300,41 @@ public class PlayerController : MonoBehaviour
         {
             if (firePoint == null) return;
 
-            GameObject bullet = BulletManager.Instance.GetBullet();
+            GameObject bullet = BulletManager.Instance.GetBullet(firePoint.position);
             if (bullet == null) return;
 
-            bullet.transform.position = firePoint.position;
-            
-            // ★ [최적화] 매 프레임 연산되는 전역 조준점(currentAimTargetPoint) 방향으로 총알을 정렬해 발사합니다.
-            bullet.transform.rotation = Quaternion.LookRotation((currentAimTargetPoint - firePoint.position).normalized);
-
-            if (bullet.TryGetComponent<Bullet>(out var bulletScript))
+            if (bullet.TryGetComponent<Bullet_Test>(out var bulletScript))
             {
                 bulletScript.ResetTrail();
-                bulletScript.SetDamage(weapon.damage);
+                bulletScript.SetWeaponData(CurrentWeapon);
             }
+            bullet.transform.position = firePoint.position;
+            bullet.transform.rotation = Quaternion.LookRotation((currentAimTargetPoint - firePoint.position).normalized);
 
             nextFireTime = Time.time + weapon.fireRate;
+
+            if (SoundManager.Instance != null)
+            {
+                SoundManager.Instance.ChangeBGMState(true);
+            }
         }
+    }
+
+    // ★ [신규 핵심 대리인 함수] 인벤토리, 설정창, 사망 시 외부에서 통제할 마우스 입력 스위치
+    public void SetMouseLookActive(bool isActive)
+    {
+        isMouseLookActive = isActive;
+
+        // 1. 마우스 커서의 중앙 고정 상태 해제 및 가시성 제어
+        SetCursorState(isActive);
+
+        // 2. 가상 카메라에 붙어있는 Cinemachine Input Axis Controller 컴포넌트를 직접 껐다 켭니다.
+        if (inputAxisController != null)
+        {
+            inputAxisController.enabled = isActive;
+        }
+        
+        Debug.Log($"[PlayerController] 시네머신 마우스 회전 제어 활성화: {isActive}");
     }
 
     private void SetCursorState(bool lockCursor)
@@ -292,6 +350,12 @@ public class PlayerController : MonoBehaviour
         {
             rb.linearVelocity = new Vector3(0f, rb.linearVelocity.y, 0f);
         }
+    }
+
+    public void UpdateCursorStateFromOptions(bool isLocked)
+    {
+        // 기존 옵션 연동 함수도 확장된 입력 제어 로직을 타도록 업데이트
+        SetMouseLookActive(isLocked);
     }
 
     private void OnDrawGizmosSelected()

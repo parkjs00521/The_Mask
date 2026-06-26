@@ -30,16 +30,32 @@ public class InventoryUI : MonoBehaviour
         isInventoryOpen = !isInventoryOpen;
         inventoryPanel.SetActive(isInventoryOpen);
 
-        if (isInventoryOpen)
+        PlayerController player = FindFirstObjectByType<PlayerController>();
+        if (player != null)
         {
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
-            UpdateUI(); 
+            // 인벤토리가 열리면(true) 마우스 회전과 이동은 꺼져야(false) 하므로 반대로(!) 주입합니다.
+            player.SetMouseLookActive(!isInventoryOpen);
+            player.SetMovementActive(!isInventoryOpen);
         }
         else
         {
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
+            // [방어 코드] 만약 플레이어를 못 찾았을 때를 대비한 기존 마우스 해제 백업
+            if (isInventoryOpen)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+            else
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+        }
+
+        // 인벤토리가 열릴 때만 UI를 새로고침합니다.
+        if (isInventoryOpen)
+        {
+            UpdateUI(); 
         }
     }
 

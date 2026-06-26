@@ -30,6 +30,7 @@ public class EnemyBulletPool : MonoBehaviour
 
     public EnemyBullet GetBullet(Vector3 position, Quaternion rotation)
     {
+
         if (enemyBulletPrefab == null)
         {
             Debug.LogError("[EnemyBulletPool] Enemy Bullet Prefab is missing.");

@@ -12,8 +12,8 @@ GameObject:
   - component: {fileID: 2754412913006634823}
   - component: {fileID: 5343453567369265690}
   - component: {fileID: 548262988354434467}
-  - component: {fileID: 2702178113164416967}
   - component: {fileID: 5617501105426640768}
+  - component: {fileID: 5325622027008874851}
   m_Layer: 0
   m_Name: Bullet
   m_TagString: Untagged
@@ -116,21 +116,6 @@ CapsuleCollider:
   m_Height: 2
   m_Direction: 1
   m_Center: {x: 0, y: 0, z: 0}
---- !u!114 &2702178113164416967
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1140417176348340690}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 53190238abd36fe4ab3cd993c74f19ce, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Bullet
-  speed: 40
-  lifeTime: 3
-  damage: 10
 --- !u!96 &5617501105426640768
 TrailRenderer:
   serializedVersion: 4
@@ -250,3 +235,33 @@ TrailRenderer:
   m_Autodestruct: 0
   m_Emitting: 1
   m_ApplyActiveColorSpace: 1
+--- !u!114 &5325622027008874851
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1140417176348340690}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 18f52287e7e90524ba65c79ee73a2828, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Bullet_Test
+  speed: 100
+  lifeTime: 3
+  damage: 10
+  hitMask:
+    serializedVersion: 2
+    m_Bits: 1600
+  obstacleMask:
+    serializedVersion: 2
+    m_Bits: 704
+  sphereCastRadius: 0.05
+  triggerInteraction: 2
+  bulletVisible: 0
+  delayReturnForTrail: 1
+  trailReturnDelay: 0.05
+  hideVisualOnHit: 1
+  useTriggerFallback: 0
+  debugLog: 0
+  debugDrawMoveLine: 0

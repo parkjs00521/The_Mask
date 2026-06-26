@@ -1,20 +1,29 @@
-﻿using System.Collections;
+﻿using UnityEngine;
+using UnityEngine.AI;
+using System.Collections;
 using System.Collections.Generic;
-using UnityEngine;
+
 
 public class EnemyCombatManager : MonoBehaviour
 {
     [Header("Reference")]
     [SerializeField] private EnemyStatus enemyStatus;
     [SerializeField] private EnemyBulletPool bulletPool;
+    [SerializeField] private EnemyAttackReaction enemyAttackReaction;
     [SerializeField] private Animator animator;
+
 
     [Header("Combat Data")]
     [SerializeField] private LayerMask targetLayer;
     [SerializeField] private Transform attackPoint;
-    [SerializeField] private float attackFailSafeTime = 2.0f;
+    [SerializeField] private float attackFailSafeTime = 4.0f;
 
     private Coroutine attackFailSafeCoroutine;
+
+    [Header("Death Control")]
+    [SerializeField] private NavMeshAgent agent;
+    [SerializeField] private Behaviour aiController;
+    [SerializeField] private Rigidbody rigidbodyToStop;
 
     [Header("Melee Hit Setting")]
     [SerializeField] private bool useBoxHit = false;
@@ -27,7 +36,10 @@ public class EnemyCombatManager : MonoBehaviour
 
     [Header("Debug")]
     [SerializeField] private bool drawGizmos = true;
+    [SerializeField] private bool logIgnoredAnimationEvents = false;
 
+    private int firedAttackSequenceId = -1;
+    private int lastFireEventFrame = -1;
 
     private bool isRanged;
     private int attackDamage;
@@ -41,13 +53,20 @@ public class EnemyCombatManager : MonoBehaviour
     private bool isAttacking = false;
     private bool isReloading = false;
     private bool isAttackCooldown = false;
+    private bool hasFiredThisAttack = false;
     private int attackSequenceId = 0;
+
+    private bool isDying = false;
 
     private GameObject cachedAttackTarget;
     private Coroutine attackCooldownCoroutine;
     private Coroutine reloadCoroutine;
 
     private static readonly int AttackHash = Animator.StringToHash("Attack");
+
+    private static readonly int IsCombatModeHash = Animator.StringToHash("IsCombatMode");
+
+    private static readonly int DieTriggerHash = Animator.StringToHash("Died");
 
     public bool IsAttacking => isAttacking;
     public bool IsAttackCooldown => isAttackCooldown;
@@ -70,10 +89,88 @@ public class EnemyCombatManager : MonoBehaviour
         {
             bulletPool = EnemyBulletPool.Instance;
         }
+        if ( enemyAttackReaction == null)
+        {
+            enemyAttackReaction = GetComponent<EnemyAttackReaction>();
+        }
+        if (agent == null)
+        {
+            agent = GetComponent<NavMeshAgent>();
+        }
+        if (rigidbodyToStop == null)
+        {
+            rigidbodyToStop = GetComponent<Rigidbody>();
+        }
         if (enemyStatus != null)
         {
             SyncCombatData();
         }
+    }
+
+    private void OnEnable()
+    {
+        if (enemyStatus == null)
+        {
+            enemyStatus = GetComponent<EnemyStatus>();
+        }
+
+        if (enemyStatus != null)
+        {
+            enemyStatus.DeathStarted += Dying;
+        }
+        else
+        {
+            Debug.LogWarning("[EnemyCombatManager] EnemyStatus is missing. Cannot subscribe death event.");
+        }
+    }
+
+    private void OnDisable()
+    {
+        isAttacking = false;
+        isAttackCooldown = false;
+        isReloading = false;
+        cachedAttackTarget = null;
+
+        hasFiredThisAttack = false;
+        firedAttackSequenceId = -1;
+        lastFireEventFrame = -1;
+
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][ON_DISABLE_CLEAR] " +
+                $"owner={name}, instance={GetInstanceID()}, " +
+                $"id={attackSequenceId}, " +
+                $"cached={(cachedAttackTarget != null ? cachedAttackTarget.name : "NULL")}"
+            );
+        }
+        if (attackCooldownCoroutine != null)
+        {
+            StopCoroutine(attackCooldownCoroutine);
+            attackCooldownCoroutine = null;
+        }
+
+        if (reloadCoroutine != null)
+        {
+            StopCoroutine(reloadCoroutine);
+            reloadCoroutine = null;
+        }
+
+        if (attackFailSafeCoroutine != null)
+        {
+            StopCoroutine(attackFailSafeCoroutine);
+            attackFailSafeCoroutine = null;
+        }
+
+        isReloading = false;
+
+        if (enemyStatus != null)
+        {
+            enemyStatus.DeathStarted -= Dying;
+        }
+
+        ClearCombatState();
+        StopAllCombatCoroutines();
     }
 
     /// <summary>
@@ -82,6 +179,15 @@ public class EnemyCombatManager : MonoBehaviour
     /// </summary>
     public bool CanAttack(GameObject target)
     {
+        if (isDying)
+        {
+            return false;
+        }
+        if (enemyStatus != null && enemyStatus.IsDead)
+        {
+            return false;
+        }
+
         if (target == null)
         {
             Debug.Log("[EnemyCombatManager][CanAttack][FAIL] Target is null.");
@@ -163,19 +269,39 @@ public class EnemyCombatManager : MonoBehaviour
 
         attackSequenceId++;
 
-        Debug.Log(
-            $"[EnemyCombatManager][TryAttack][START] " +
-            $"id={attackSequenceId}, " +
-            $"time={Time.time:F2}, " +
-            $"target={target.name}, " +
-            $"isAttackingBefore={isAttacking}, " +
-            $"isCooldownBefore={isAttackCooldown}"
-        );
 
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][TryAttack][START] " +
+                $"id={attackSequenceId}, " +
+                $"time={Time.time:F2}, " +
+                $"target={target.name}, " +
+                $"isAttackingBefore={isAttacking}, " +
+                $"isCooldownBefore={isAttackCooldown}"
+            );
+        }
 
         cachedAttackTarget = target;
 
+
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][CACHE_SET] " +
+                $"owner={name}, instance={GetInstanceID()}, " +
+                $"id={attackSequenceId}, target={target.name}, " +
+                $"{GetAnimatorDebugInfo()}"
+            );
+        }
         isAttacking = true;
+
+        // 공격 시작 시점에 이번 공격의 발사 처리 상태를 초기화합니다.
+        hasFiredThisAttack = false;
+
+        firedAttackSequenceId = -1;
+        lastFireEventFrame = -1;
+
         StartAttackCooldown();
         StartAttackFailSafe();
 
@@ -199,17 +325,9 @@ public class EnemyCombatManager : MonoBehaviour
             {
                 animator.ResetTrigger(AttackHash);
                 animator.SetTrigger(AttackHash);
-
-                Debug.Log(
-                    $"[EnemyCombatManager][Animator] SetTrigger Attack | " +
-                    $"id={attackSequenceId}, " +
-                    $"currentState={animator.GetCurrentAnimatorStateInfo(0).shortNameHash}, " +
-                    $"normalizedTime={animator.GetCurrentAnimatorStateInfo(0).normalizedTime:F2}"
-                );
             }
             else
             {
-                // Animator가 없는 테스트 상황에서는 즉시 판정할 수도 있음.
                 AnimEvent_ApplyMeleeHit();
                 AnimEvent_EndAttack();
             }
@@ -219,10 +337,32 @@ public class EnemyCombatManager : MonoBehaviour
 
     }
 
+    private string GetAnimatorDebugInfo()
+    {
+        if (animator == null)
+            return "animator=null";
+
+        AnimatorStateInfo current = animator.GetCurrentAnimatorStateInfo(0);
+        AnimatorClipInfo[] clips = animator.GetCurrentAnimatorClipInfo(0);
+
+        string clipName = "no-clip";
+
+        if (clips != null && clips.Length > 0 && clips[0].clip != null)
+        {
+            clipName = clips[0].clip.name;
+        }
+
+        return
+            $"stateHash={current.shortNameHash}, " +
+            $"normalizedTime={current.normalizedTime:F3}, " +
+            $"isInTransition={animator.IsInTransition(0)}, " +
+            $"clip={clipName}";
+    }
+
     private void TryStartReload()
     {
         if (!isRanged) return;
-    
+
         if (isReloading) return;
 
         if (magazineSize <= 0) return;
@@ -244,7 +384,7 @@ public class EnemyCombatManager : MonoBehaviour
     {
         isReloading = true;
 
-        Debug.Log($"[EnemyCombatManager][Reload][START] time={Time.time:F2}, reloadTime={reloadTime:F2}");
+        //Debug.Log($"[EnemyCombatManager][Reload][START] time={Time.time:F2}, reloadTime={reloadTime:F2}");
 
         yield return new WaitForSeconds(reloadTime);
 
@@ -252,7 +392,7 @@ public class EnemyCombatManager : MonoBehaviour
         isReloading = false;
         reloadCoroutine = null;
 
-        Debug.Log($"[EnemyCombatManager][Reload][END] currentAmmo={currentAmmo}");
+        //Debug.Log($"[EnemyCombatManager][Reload][END] currentAmmo={currentAmmo}");
     }
 
     /// <summary>
@@ -276,19 +416,19 @@ public class EnemyCombatManager : MonoBehaviour
     {
         isAttackCooldown = true;
 
-        Debug.Log(
-            $"[EnemyCombatManager][Cooldown][START] " +
-            $"time={Time.time:F2}, interval={attackInterval:F2}"
-        );
+        //Debug.Log(
+        //    $"[EnemyCombatManager][Cooldown][START] " +
+        //    $"time={Time.time:F2}, interval={attackInterval:F2}"
+        //);
 
         yield return new WaitForSeconds(attackInterval);
 
         isAttackCooldown = false;
         attackCooldownCoroutine = null;
 
-        Debug.Log(
-            $"[EnemyCombatManager][Cooldown][END] " +
-            $"time={Time.time:F2}");
+        //Debug.Log(
+        //    $"[EnemyCombatManager][Cooldown][END] " +
+        //    $"time={Time.time:F2}");
     }
 
     private void StartAttackFailSafe()
@@ -322,18 +462,30 @@ public class EnemyCombatManager : MonoBehaviour
     /// </summary>
     public void AnimEvent_ApplyMeleeHit()
     {
-        Debug.Log(
-            $"[EnemyCombatManager][AnimEvent_ApplyMeleeHit] " +
-            $"id={attackSequenceId}, " +
-            $"time={Time.time:F2}, " +
-            $"isAttacking={isAttacking}, " +
-            $"isCooldown={isAttackCooldown}"
-        );
+
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][AnimEvent_ApplyMeleeHit] " +
+                $"id={attackSequenceId}, " +
+                $"time={Time.time:F2}, " +
+                $"isAttacking={isAttacking}, " +
+                $"isCooldown={isAttackCooldown}"
+            );
+        }
+
+        if (isDying || enemyStatus != null && enemyStatus.IsDead)
+            return;
 
         if (attackPoint == null)
         {
             Debug.LogWarning("[EnemyCombatManager][ApplyMeleeHit] AttackPoint is null.");
             return;
+        }
+
+        if (enemyAttackReaction != null)
+        {
+            enemyAttackReaction.PlayMeleeAttackReaction();
         }
 
         if (useBoxHit)
@@ -348,18 +500,107 @@ public class EnemyCombatManager : MonoBehaviour
 
     public void AnimEvent_FireRangedBullet()
     {
+
+        //Debug.LogError(
+        //    $"[TEST] AnimEvent_FireRangedBullet was called. owner={name}, frame={Time.frameCount}\n" +
+        //    System.Environment.StackTrace
+        //);
+
+        //return;
+
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][FIRE_EVENT_ENTER] " +
+                $"owner={name}, instance={GetInstanceID()}, " +
+                $"id={attackSequenceId}, " +
+                $"cached={(cachedAttackTarget != null ? cachedAttackTarget.name : "NULL")}, " +
+                $"isAttacking={isAttacking}, isCooldown={isAttackCooldown}, " +
+                $"{GetAnimatorDebugInfo()}"
+            );
+        }
+
+        if (isDying || enemyStatus != null && enemyStatus.IsDead)
+            return;
+
         if (!isRanged)
             return;
 
+        Debug.Log(
+            $"[EnemyCombatManager][FireEvent] " +
+            $"id={attackSequenceId}, frame={Time.frameCount}, " +
+            $"isAttacking={isAttacking}, firedId={firedAttackSequenceId}, " +
+            $"{GetAnimatorDebugInfo()}"
+        );
+
+        // 공격이 이미 끝난 뒤 들어온 Animation Event는 무시합니다.
+        // EndAttack 이후 Fire 이벤트가 다시 호출되는 현재 문제를 방어합니다.
+        if (!isAttacking)
+        {
+            if (logIgnoredAnimationEvents)
+            {
+                Debug.Log(
+                    $"[EnemyCombatManager][FireRangedBullet][IGNORED] " +
+                    $"Event called while not attacking. " +
+                    $"id={attackSequenceId}, owner={name}, {GetAnimatorDebugInfo()}"
+                );
+            }
+            return;
+        }
+
+        // 같은 프레임에 중복 호출되는 이벤트 방어
+        if (lastFireEventFrame == Time.frameCount)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][FireRangedBullet][IGNORED] " +
+                $"Duplicate fire event in same frame. " +
+                $"id={attackSequenceId}, owner={name}, frame={Time.frameCount}"
+            );
+            return;
+        }
+
+        // 같은 공격 시퀀스에서 Fire 이벤트가 2번 이상 들어오는 상황 방어
+        if (firedAttackSequenceId == attackSequenceId)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][FireRangedBullet][IGNORED] " +
+                $"Already processed fire event for this attack. " +
+                $"id={attackSequenceId}, owner={name}, frame={Time.frameCount}, " +
+                $"{GetAnimatorDebugInfo()}"
+            );
+            return;
+        }
+
+        // 공격 1회당 탄환 1발만 허용합니다.
+        // 짧은 클립, 전이 재진입, 이벤트 중복 호출로 인한 중복 발사를 막습니다.
+        if (hasFiredThisAttack)
+        {
+            if (logIgnoredAnimationEvents)
+            {
+                Debug.Log(
+                    $"[EnemyCombatManager][FireRangedBullet][IGNORED] " +
+                    $"Already fired this attack. " +
+                    $"id={attackSequenceId}, owner={name}, {GetAnimatorDebugInfo()}"
+                );
+            }
+            return;
+        }
+
         if (cachedAttackTarget == null)
         {
-            Debug.LogWarning("[EnemyCombatManager][FireRangedBullet] Cached target is null.");
+            Debug.LogWarning(
+                $"[EnemyCombatManager][FireRangedBullet][FAIL] Cached target is null. " +
+                $"id={attackSequenceId}, owner={name}"
+            );
             return;
         }
 
         if (attackPoint == null)
         {
-            Debug.LogWarning("[EnemyCombatManager][FireRangedBullet] AttackPoint is null.");
+            Debug.LogWarning(
+                $"[EnemyCombatManager][FireRangedBullet][FAIL] AttackPoint is null. " +
+                $"id={attackSequenceId}, owner={name}"
+            );
             return;
         }
 
@@ -373,7 +614,9 @@ public class EnemyCombatManager : MonoBehaviour
 
         if (pool == null)
         {
-            Debug.LogWarning("[EnemyCombatManager][FireRangedBullet] EnemyBulletPool is missing.");
+            Debug.LogWarning(
+                $"[EnemyCombatManager][FireRangedBullet][FAIL] EnemyBulletPool is missing. " +
+                $"id={attackSequenceId}, owner={name}");
             return;
         }
 
@@ -382,15 +625,26 @@ public class EnemyCombatManager : MonoBehaviour
 
         if (direction.sqrMagnitude <= 0.0001f)
         {
-            Debug.LogWarning("[EnemyCombatManager][FireRangedBullet] Invalid fire direction.");
+            Debug.LogWarning(
+                $"[EnemyCombatManager][FireRangedBullet][FAIL] Invalid fire direction. " +
+                $"id={attackSequenceId}, owner={name}");
             return;
         }
 
         direction.Normalize();
 
+        // 여기서부터는 이번 공격의 Fire 이벤트를 처리한 것으로 봅니다.
+        // 장애물에 막혀도 같은 공격 애니메이션 안에서 재발사를 허용하지 않습니다.
+        firedAttackSequenceId = attackSequenceId;
+        lastFireEventFrame = Time.frameCount;
+        hasFiredThisAttack = true;
+
         if (checkLineOfSightBeforeFire && IsBlockedByObstacle(aimPoint))
         {
-            Debug.Log("[EnemyCombatManager][FireRangedBullet] Fire canceled. Line of sight blocked.");
+            Debug.Log(
+                $"[EnemyCombatManager][FireRangedBullet][CANCELED] " +
+                $"Line of sight blocked. id={attackSequenceId}, owner={name}"
+            );
             return;
         }
 
@@ -398,7 +652,22 @@ public class EnemyCombatManager : MonoBehaviour
         EnemyBullet bullet = pool.GetBullet(attackPoint.position, rotation);
 
         if (bullet == null)
+        {
+            Debug.LogWarning(
+                $"[EnemyCombatManager][FireRangedBullet][FAIL] Pool returned null bullet. " +
+                $"id={attackSequenceId}, owner={name}"
+            );
             return;
+        }
+
+        // 실제 발사 성공 직전에 true로 바꿉니다.
+        hasFiredThisAttack = true;
+
+        // 실제 발사 연출
+        if (enemyAttackReaction != null)
+        {
+            enemyAttackReaction.PlayRangedFireReaction();
+        }
 
         bullet.Init(
             attackDamage,
@@ -410,8 +679,15 @@ public class EnemyCombatManager : MonoBehaviour
 
         currentAmmo--;
 
-        Debug.Log($"[EnemyCombatManager][Fire] Ammo: {currentAmmo}/{magazineSize}");
+        Debug.Log(
+            $"[EnemyCombatManager][FireRangedBullet][SUCCESS] " +
+            $"id={attackSequenceId}, owner={name}, ammo={currentAmmo}/{magazineSize}"
+        );
 
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log($"[EnemyCombatManager][Fire] Ammo: {currentAmmo}/{magazineSize}");
+        }
         if (currentAmmo <= 0)
         {
             TryStartReload();
@@ -463,8 +739,37 @@ public class EnemyCombatManager : MonoBehaviour
     /// </summary>
     public void AnimEvent_EndAttack()
     {
+
+
+        //Debug.Log(
+        //    $"[EnemyCombatManager][EndEvent] " +
+        //    $"id={attackSequenceId}, frame={Time.frameCount}, " +
+        //    $"isAttacking={isAttacking}, firedId={firedAttackSequenceId}, " +
+        //    $"{GetAnimatorDebugInfo()}"
+        //);
+
+        if (!isAttacking)
+        {
+            if (logIgnoredAnimationEvents)
+            {
+                Debug.Log(
+                    $"[EnemyCombatManager][EndAttack][IGNORED] " +
+                    $"Event called while already ended. id={attackSequenceId}, owner={name}"
+                );
+            }
+            return;
+        }
+
         isAttacking = false;
         cachedAttackTarget = null;
+        hasFiredThisAttack = false;
+        firedAttackSequenceId = -1;
+        lastFireEventFrame = -1;
+
+        if (animator != null)
+        {
+            animator.ResetTrigger(AttackHash);
+        }
 
         if (attackFailSafeCoroutine != null)
         {
@@ -472,13 +777,173 @@ public class EnemyCombatManager : MonoBehaviour
             attackFailSafeCoroutine = null;
         }
 
-        Debug.Log(
-            $"[EnemyCombatManager][AnimEvent_EndAttack] Attack ended | " +
-            $"id={attackSequenceId}, " +
-            $"time={Time.time:F2}, " +
-            $"isAttacking={isAttacking}, " +
-            $"isCooldown={isAttackCooldown}"
-        );
+        if (logIgnoredAnimationEvents)
+        {
+            Debug.Log(
+                $"[EnemyCombatManager][AnimEvent_EndAttack] Attack ended | " +
+                $"id={attackSequenceId}, isAttacking={isAttacking}, isCooldown={isAttackCooldown}"
+            );
+        }
+    }
+
+    public void Dying()
+    {
+        if (isDying)
+            return;
+
+        if (enemyStatus == null)
+        {
+            Debug.LogWarning("[EnemyCombatManager][Dying] EnemyStatus is null.");
+            return;
+        }
+
+        if (!enemyStatus.IsDead)
+            return;
+
+
+        isDying = true;
+
+        Debug.Log($"[EnemyCombatManager][Dying] Death sequence started. owner={name}");
+
+        // 1. 공격/재장전/쿨타임/타겟 상태 초기화
+        ClearCombatState();
+
+        // 2. 전투 관련 코루틴 중지
+        StopAllCombatCoroutines();
+
+        // 3. 이동 중지
+        StopMovement();
+
+        // 4. AI 판단 루프 중지
+        StopAIController();
+
+        // 5. 사망 애니메이션 실행
+        PlayDeathAnimation();
+    }
+    private void ClearCombatState()
+    {
+        isAttacking = false;
+        isAttackCooldown = false;
+        isReloading = false;
+
+        cachedAttackTarget = null;
+
+        hasFiredThisAttack = false;
+        firedAttackSequenceId = -1;
+        lastFireEventFrame = -1;
+    }
+    private void StopAllCombatCoroutines()
+    {
+        if (attackCooldownCoroutine != null)
+        {
+            StopCoroutine(attackCooldownCoroutine);
+            attackCooldownCoroutine = null;
+        }
+
+        if (reloadCoroutine != null)
+        {
+            StopCoroutine(reloadCoroutine);
+            reloadCoroutine = null;
+        }
+
+        if (attackFailSafeCoroutine != null)
+        {
+            StopCoroutine(attackFailSafeCoroutine);
+            attackFailSafeCoroutine = null;
+        }
+    }
+    private void StopMovement()
+    {
+        // 1. NavMeshAgent 이동 중지
+        if (agent != null && agent.enabled)
+        {
+            agent.isStopped = true;
+            agent.ResetPath();
+            agent.velocity = Vector3.zero;
+
+            // 사망 후 AI/BehaviorGraph가 다시 SetDestination 하는 것 방지
+            agent.enabled = false;
+        }
+
+        // 2. Rigidbody 물리 영향 차단
+        if (rigidbodyToStop != null)
+        {
+            if (!rigidbodyToStop.isKinematic)
+            {
+                rigidbodyToStop.linearVelocity = Vector3.zero;
+                rigidbodyToStop.angularVelocity = Vector3.zero;
+            }
+
+            rigidbodyToStop.isKinematic = true;
+            rigidbodyToStop.useGravity = false;
+        }
+    }
+
+    private void StopAIController()
+    {
+        if (aiController != null)
+        {
+            aiController.enabled = false;
+        }
+    }
+    private void PlayDeathAnimation()
+    {
+        if (animator == null)
+        {
+            Debug.LogWarning("[EnemyCombatManager][Dying] Animator is null. Complete death immediately.");
+
+            if (enemyStatus != null)
+            {
+                enemyStatus.CompleteDeath();
+            }
+            else
+            {
+                Destroy(gameObject);
+            }
+
+            return;
+        }
+
+        animator.ResetTrigger(AttackHash);
+        animator.SetBool(IsCombatModeHash, false);
+
+        // 혹시 이전 프레임에 같은 Trigger가 남아있는 경우 방어
+        animator.ResetTrigger(DieTriggerHash);
+        animator.SetTrigger(DieTriggerHash);
+    }
+
+    public void AnimEvent_Die()
+    {
+        if (!isDying)
+        {
+            if (logIgnoredAnimationEvents)
+            {
+                Debug.Log($"[EnemyCombatManager][AnimEvent_Die][IGNORED] Not dying. owner={name}");
+            }
+
+            return;
+        }
+
+        Debug.Log($"[EnemyCombatManager][AnimEvent_Die] Death animation ended. owner={name}");
+
+        // 죽음 애니메이션이 끝났으므로 최종 제거 요청
+        if (enemyStatus != null)
+        {
+            enemyStatus.CompleteDeath();
+        }
+        else
+        {
+            Destroy(gameObject);
+        }
+    }
+
+
+    public void SetCombatMode(bool value)
+    {
+        if (animator == null)
+            return;
+
+        animator.SetBool(IsCombatModeHash, value);
     }
 
     private void ApplyMeleeHitBySphere()
@@ -581,33 +1046,6 @@ public class EnemyCombatManager : MonoBehaviour
         return Vector3.Distance(a, b);
     }
 
-    private void OnDisable()
-    {
-        isAttacking = false;
-        isAttackCooldown = false;
-        isReloading = false;
-        cachedAttackTarget = null;
-
-        if (attackCooldownCoroutine != null)
-        {
-            StopCoroutine(attackCooldownCoroutine);
-            attackCooldownCoroutine = null;
-        }
-
-        if (reloadCoroutine != null)
-        {
-            StopCoroutine(reloadCoroutine);
-            reloadCoroutine = null;
-        }
-
-        if (attackFailSafeCoroutine != null)
-        {
-            StopCoroutine(attackFailSafeCoroutine);
-            attackFailSafeCoroutine = null;
-        }
-
-        isReloading = false;
-    }
 
     private void OnDrawGizmosSelected()
     {

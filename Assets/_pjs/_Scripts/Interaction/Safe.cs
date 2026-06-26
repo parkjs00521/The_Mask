@@ -1,5 +1,7 @@
+using System;
 using System.Collections;
 using UnityEngine;
+using UnityEngine.UI; // ★ UI 컴포넌트 제어를 위해 추가
 
 public class Safe : MonoBehaviour, IInteractable
 {
@@ -19,6 +21,10 @@ public class Safe : MonoBehaviour, IInteractable
     [SerializeField] private float openSpeed = 2f;        
     [SerializeField] private float openAngle = -150f;        
 
+    // ★ [진행률 UI 설정 추가]
+    [Header("진행률 UI 설정")]
+    [SerializeField] private GameObject progressCanvas;   // 진행률 UI 전체를 담고 있는 부모 오브젝트 (예: Canvas)
+    [SerializeField] private Image progressCircleImage;   // 실시간으로 차오를 원형 이미지 (Image Type이 Filled여야 합니다)
 
     private GameObject activeDrill; 
     private Coroutine unlockCoroutine; 
@@ -31,7 +37,11 @@ public class Safe : MonoBehaviour, IInteractable
     {
         outline = GetComponent<Outline>();
         boxCollider = GetComponent<BoxCollider>();
+
+        // 시작할 때는 진행률 UI를 안전하게 꺼둡니다.
+        if (progressCanvas != null) progressCanvas.SetActive(false);
     }
+
     public void Interact()
     {
         if (currentState != SafeState.Locked) return;
@@ -60,8 +70,11 @@ public class Safe : MonoBehaviour, IInteractable
     private IEnumerator UnlockRoutine()
     {
         currentState = SafeState.Unlocking;
-
         Debug.Log("금고 해킹 시작... [F]를 누르면 취소됩니다.");
+
+        // ★ [UI 켜기 및 초기화]
+        if (progressCanvas != null) progressCanvas.SetActive(true);
+        if (progressCircleImage != null) progressCircleImage.fillAmount = 0f;
 
         if (drillPrefab != null && drillSpawnPoint != null)
         {
@@ -73,8 +86,19 @@ public class Safe : MonoBehaviour, IInteractable
         while (elapsedTime < unlockTime)
         {
             elapsedTime += Time.deltaTime;
+
+            // ★ [실시간 UI 게이지 갱신] 
+            // 0.0에서 1.0 사이의 비율을 계산하여 이미지 fillAmount에 주입합니다.
+            if (progressCircleImage != null)
+            {
+                progressCircleImage.fillAmount = elapsedTime / unlockTime;
+            }
+
             yield return null; 
         }
+
+        // ★ [해킹 완료 시 UI 끄기]
+        if (progressCanvas != null) progressCanvas.SetActive(false);
 
         if (activeDrill != null) Destroy(activeDrill);
 
@@ -101,6 +125,9 @@ public class Safe : MonoBehaviour, IInteractable
     {
         Debug.Log("금고 해킹이 취소되었습니다.");
 
+        // ★ [취소 시 UI 끄기]
+        if (progressCanvas != null) progressCanvas.SetActive(false);
+
         if (unlockCoroutine != null)
         {
             StopCoroutine(unlockCoroutine);
@@ -122,7 +149,6 @@ public class Safe : MonoBehaviour, IInteractable
 
     private IEnumerator OpenDoorRoutine()
     {
-        // ★ 기존 doorHinge의 원래 X, Z 회전(오일러 각도)을 그대로 가져오고, Y만 openAngle로 지정합니다.
         float originalX = doorHinge.localEulerAngles.x;
         float originalZ = doorHinge.localEulerAngles.z;
         
@@ -130,7 +156,6 @@ public class Safe : MonoBehaviour, IInteractable
         
         while (Quaternion.Angle(doorHinge.localRotation, targetRotation) > 0.1f)
         {
-            // X, Z는 목표값에 묶여있으므로, Slerp 과정에서도 뒤틀리지 않고 Y축만 부드럽게 돌아갑니다.
             doorHinge.localRotation = Quaternion.Slerp(doorHinge.localRotation, targetRotation, Time.deltaTime * openSpeed);
             yield return null;
         }

@@ -19,43 +19,39 @@ public class Inventory : MonoBehaviour
         else Destroy(gameObject);
     }
 
-    // 아이템 추가 함수
+    /// <summary>
+    /// F키를 눌러 아이템 1개 획득을 시도하는 함수
+    /// </summary>
     public bool AddItem(ItemData newItem)
     {
         if (newItem == null) return false;
 
-        // [중요] 겹칠 수 있는 아이템(canStack)인 경우, 인벤토리에 이미 같은 종류가 있는지 먼저 찾습니다.
+        // [조건 1] 겹칠 수 있는 아이템인 경우, 기존 인벤토리 목록을 먼저 뒤집니다.
         if (newItem.canStack)
         {
             foreach (ItemData existingItem in items)
             {
-                // ID가 같고, 아직 최대 개수(maxStackCount) 미만으로 채워진 슬롯이 있다면
-                if (existingItem.itemId == newItem.itemId && existingItem.currentCount < existingItem.maxStackCount)
+                // 인벤토리에 이미 동일한 아이템이 존재하는지 확인
+                if (existingItem.itemId == newItem.itemId)
                 {
-                    // 현재 슬롯에 더 채울 수 있는 여유 공간 계산
-                    int availableSpace = existingItem.maxStackCount - existingItem.currentCount;
-
-                    if (newItem.currentCount <= availableSpace)
+                    // 해당 슬롯이 아직 최대 스택 개수 미만이라면 개수를 1개 올려줍니다.
+                    if (existingItem.currentCount < existingItem.maxStackCount)
                     {
-                        // 새로 먹은 아이템이 여유 공간에 쏙 다 들어가는 경우
-                        existingItem.currentCount += newItem.currentCount;
+                        existingItem.currentCount++; // ★ 정직하게 딱 1개만 증가
                         onInventoryChanged?.Invoke();
                         return true;
                     }
                     else
                     {
-                        // 여유 공간을 꽉 채우고도 남는 경우 (예: 95개 쌓인 곳에 10개를 더 넣으려 할 때)
-                        existingItem.currentCount = existingItem.maxStackCount;
-                        newItem.currentCount -= availableSpace; // 남은 개수를 들고 다음 슬롯을 찾거나 새로 생성하도록 유도
-                        
-                        // 루프를 계속 돌며 남은 개수를 채울 수 있는 또 다른 같은 아이템 슬롯이 있는지 확인합니다.
-                        continue; 
+                        // ★ [핵심 기획 사양] ID는 같으나 이미 maxStackCount를 채운 슬롯이라면
+                        // 빈 슬롯이 남았든 말든 새 슬롯을 파지 않고 "획득 실패" 처리를 합니다.
+                        Debug.Log($"{newItem.itemName}의 슬롯이 이미 가득 차서 더 이상 획득할 수 없습니다!");
+                        return false;
                     }
                 }
             }
         }
 
-        // 인벤토리 공간이 꽉 찼는지 확인
         if (items.Count >= maxSpace)
         {
             Debug.Log("인벤토리가 가득 찼습니다!");
@@ -63,7 +59,7 @@ public class Inventory : MonoBehaviour
         }
 
         ItemData itemClone = Instantiate(newItem);
-        itemClone.currentCount = newItem.currentCount; // 들고 들어온 개수 유지
+        itemClone.currentCount = 1; // 최초 획득이므로 개수를 1로 세팅
 
         items.Add(itemClone);
         onInventoryChanged?.Invoke();

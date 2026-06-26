@@ -1,11 +1,20 @@
 using UnityEngine;
 using System;
+using System.Collections; // ★ 코루틴(IEnumerator) 사용을 위해 추가
 
 public class PlayerStatus : MonoBehaviour, IDamageable
 {
     [Header("Health Settings")]
     [SerializeField] private int maxHealth = 100;
     [SerializeField] private int currentHealth;
+
+    [Header("Auto Heal Settings (자동 회복)")]
+    [Tooltip("피격 후 자동 회복이 시작될 때까지 대기하는 시간 (초)")]
+    [SerializeField] private float healDelay = 5f;
+    [Tooltip("자동 회복 발동 시 몇 초 주기로 피가 차오를지 설정")]
+    [SerializeField] private float healInterval = 0.5f;
+    [Tooltip("주기(healInterval)마다 회복될 체력 양")]
+    [SerializeField] private int healAmountTick = 5;
 
     [Header("State Flags")]
     private bool isDead = false;
@@ -20,38 +29,77 @@ public class PlayerStatus : MonoBehaviour, IDamageable
     private PlayerController playerController;
     private PlayerAnimation playerAnim;
 
+    // 타이머 및 자동 회복 제어용 코루틴 컴포넌트 변수
+    private Coroutine autoHealCoroutine;
+    private float lastDamageTime;
+
     private void Awake()
     {
-        // 동일 컴포넌트 내의 컨트롤러와 애니메이션 참조 캐싱
         playerController = GetComponent<PlayerController>();
         playerAnim = GetComponent<PlayerAnimation>();
     }
 
     private void Start()
     {
-        // 게임 시작 시 최대 체력으로 초기화
         currentHealth = maxHealth;
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
     }
 
     public void OnDamaged(int damage)
     {
-        // 이미 사망한 상태라면 연산을 스킵합니다.
         if (isDead) return;
 
-        // 체력 차감 및 음수 방지 제한
+        // ★ [핵심] 마지막으로 피해를 입은 실시간 시간을 기록합니다.
+        lastDamageTime = Time.time;
+
         currentHealth = Mathf.Clamp(currentHealth - damage, 0, maxHealth);
-        
         Debug.Log($"플레이어가 피격당했습니다! [대미지: {damage} / 남은 체력: {currentHealth}]");
 
-        // 체력 변경 이벤트 방송 (UI 업데이트용)
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
 
-        // 체력이 0이 되면 사망 처리
+        if (playerAnim != null && currentHealth > 0)
+        {
+            playerAnim.PlayHit();
+        }
+
+        // ★ 피격을 입었으므로 가동 중이던 자동 회복 스케줄을 초기화하고 새로 대기열을 짭니다.
+        if (autoHealCoroutine != null)
+        {
+            StopCoroutine(autoHealCoroutine);
+        }
+
         if (currentHealth <= 0)
         {
             Die();
         }
+        else
+        {
+            // 아직 살아있다면 자동 회복 추적 코루틴을 재시작합니다.
+            autoHealCoroutine = StartCoroutine(AutoHealRoutine());
+        }
+    }
+
+    private IEnumerator AutoHealRoutine()
+    {
+        while (Time.time - lastDamageTime < healDelay)
+        {
+            yield return null; // 대기
+        }
+
+        // 2. 안전 시간에 무사히 도달했다면 체력이 풀피가 될 때까지 지속 회복 루프 가동
+        while (currentHealth < maxHealth && !isDead)
+        {
+            yield return new WaitForSeconds(healInterval);
+
+            if (currentHealth < maxHealth && !isDead)
+            {
+                currentHealth = Mathf.Clamp(currentHealth + healAmountTick, 0, maxHealth);
+                OnHealthChanged?.Invoke(currentHealth, maxHealth);
+                Debug.Log($"[자동 회복] 체력이 서서히 차오릅니다... (+{healAmountTick}) / 현재: {currentHealth}");
+            }
+        }
+
+        autoHealCoroutine = null;
     }
 
     private void Die()
@@ -61,20 +109,23 @@ public class PlayerStatus : MonoBehaviour, IDamageable
 
         Debug.Log("플레이어가 사망했습니다.");
 
-        // 1. 플레이어 컨트롤러 조작 차단 (이동 및 사격 불가)
+        if (autoHealCoroutine != null)
+        {
+            StopCoroutine(autoHealCoroutine);
+            autoHealCoroutine = null;
+        }
+
         if (playerController != null)
         {
             playerController.SetMovementActive(false);
-            // 만약 죽었을 때 마우스 커서를 다시 보여줘야 한다면 컨트롤러 내부 상태 해제 유도 필요
+            playerController.UpdateCursorStateFromOptions(false);
         }
 
-        // 2. 애니메이션 클래스에 사망 트리거 신호 전달
         if (playerAnim != null)
         {
-            // playerAnim.PlayDie(); // 사망 애니메이션 함수 (추후 필요시 구현)
+            playerAnim.PlayDie();
         }
 
-        // 3. 사망 이벤트 방송 (게임 오버 UI 출력, 리스폰 매니저 작동용)
         OnPlayerDead?.Invoke();
     }
 
@@ -86,5 +137,11 @@ public class PlayerStatus : MonoBehaviour, IDamageable
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
         
         Debug.Log($"플레이어 복구됨! [회복량: {amount} / 현재 체력: {currentHealth}]");
+        
+        // 아이템 먹어서 즉시 힐을 받았을 때도 풀피가 아니라면 회복 루틴 트리거를 열어줍니다.
+        if (currentHealth < maxHealth && autoHealCoroutine == null)
+        {
+            autoHealCoroutine = StartCoroutine(AutoHealRoutine());
+        }
     }
 }

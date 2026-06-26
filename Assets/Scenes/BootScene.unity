@@ -178,6 +178,8 @@ GameObject:
   - component: {fileID: 658208891}
   - component: {fileID: 658208893}
   - component: {fileID: 658208892}
+  - component: {fileID: 658208895}
+  - component: {fileID: 658208894}
   m_Layer: 0
   m_Name: GameSceneManager
   m_TagString: Untagged
@@ -232,6 +234,33 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2aa1fa28508b42a478b0272aa48860d1, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GameSceneManager
+--- !u!114 &658208894
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 658208890}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4345d84c16c2b944dbdf9c1adb7f40ed, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::LeaderboardManager
+  maxEntryCount: 10
+--- !u!114 &658208895
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 658208890}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: afc42498703e7c749b7ef83d7dd59797, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SoundManager
+  sfxVolume: 1
+  bgmVolume: 0.25
 --- !u!1 &1243880797
 GameObject:
   m_ObjectHideFlags: 0
